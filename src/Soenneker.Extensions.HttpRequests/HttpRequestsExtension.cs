@@ -61,7 +61,7 @@ public static class HttpRequestsExtension
             if (toReadLong > int.MaxValue)
                 return null; // too large to buffer
 
-            var toRead = (int) toReadLong;
+            var toRead = (int)toReadLong;
 
             byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
 
@@ -80,12 +80,23 @@ public static class HttpRequestsExtension
                 if (readTotal == 0)
                     return "";
 
-                string text = Encoding.UTF8.GetString(rented, 0, readTotal);
+                if (!maxBytes.HasValue || cl.Value <= readTotal)
+                    return Encoding.UTF8.GetString(rented, 0, readTotal);
 
-                if (maxBytes.HasValue && cl.Value > readTotal)
-                    text = string.Create(CultureInfo.InvariantCulture, $"{text} [truncated {cl.Value - readTotal} bytes]");
-
-                return text;
+                long omitted = cl.Value - readTotal;
+                int chars = Encoding.UTF8.GetCharCount(rented, 0, readTotal);
+                Span<char> digits = stackalloc char[20];
+                omitted.TryFormat(digits, out int written, provider: CultureInfo.InvariantCulture);
+                const string prefix = " [truncated ";
+                const string suffix = " bytes]";
+                int length = checked(chars + prefix.Length + written + suffix.Length);
+                return string.Create(length, (rented, readTotal, omitted), static (destination, state) =>
+                {
+                    int offset = Encoding.UTF8.GetChars(state.rented.AsSpan(0, state.readTotal), destination);
+                    prefix.AsSpan().CopyTo(destination[offset..]);
+                    state.omitted.TryFormat(destination[(offset + prefix.Length)..], out _, provider: CultureInfo.InvariantCulture);
+                    suffix.AsSpan().CopyTo(destination[^suffix.Length..]);
+                });
             }
             finally
             {

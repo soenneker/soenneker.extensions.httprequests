@@ -18,4 +18,17 @@ public sealed class HttpRequestsExtensionTests : UnitTest
 
         await Assert.That(await context.Request.ReadBody(-1, cancellationToken)).IsEqualTo(" [truncated 5 bytes]");
     }
+
+    [Test]
+    public async System.Threading.Tasks.ValueTask Truncation_counts_bytes_and_restores_the_stream_position(CancellationToken cancellationToken)
+    {
+        byte[] bytes = Encoding.UTF8.GetBytes("a€bc");
+        var request = new DefaultHttpContext().Request;
+        request.ContentLength = bytes.Length;
+        request.Body = new MemoryStream(bytes) { Position = 1 };
+
+        await Assert.That(await request.ReadBody(4, cancellationToken)).IsEqualTo("a€ [truncated 2 bytes]");
+        await Assert.That(await request.ReadBody(2, cancellationToken)).IsEqualTo("a� [truncated 4 bytes]");
+        await Assert.That(request.Body.Position).IsEqualTo(1L);
+    }
 }
