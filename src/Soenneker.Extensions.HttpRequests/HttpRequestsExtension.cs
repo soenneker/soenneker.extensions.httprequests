@@ -2,6 +2,7 @@
 using System;
 using System.Buffers;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -63,40 +64,18 @@ public static class HttpRequestsExtension
 
             var toRead = (int)toReadLong;
 
-            byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
+            if (request.Body.GetType() == typeof(MemoryStream) && ((MemoryStream)request.Body).TryGetBuffer(out ArraySegment<byte> segment))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                return DecodeBody(segment.AsMemory(0, Math.Min(toRead, segment.Count)), maxBytes.HasValue ? cl : null);
+            }
 
+            byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
             try
             {
-                var readTotal = 0;
-                while (readTotal < toRead)
-                {
-                    int read = await request.Body.ReadAsync(rented.AsMemory(readTotal, toRead - readTotal), cancellationToken).NoSync();
-
-                    if (read == 0) 
-                        break;
-                    readTotal += read;
-                }
-
-                if (readTotal == 0)
-                    return "";
-
-                if (!maxBytes.HasValue || cl.Value <= readTotal)
-                    return Encoding.UTF8.GetString(rented, 0, readTotal);
-
-                long omitted = cl.Value - readTotal;
-                int chars = Encoding.UTF8.GetCharCount(rented, 0, readTotal);
-                Span<char> digits = stackalloc char[20];
-                omitted.TryFormat(digits, out int written, provider: CultureInfo.InvariantCulture);
-                const string prefix = " [truncated ";
-                const string suffix = " bytes]";
-                int length = checked(chars + prefix.Length + written + suffix.Length);
-                return string.Create(length, (rented, readTotal, omitted), static (destination, state) =>
-                {
-                    int offset = Encoding.UTF8.GetChars(state.rented.AsSpan(0, state.readTotal), destination);
-                    prefix.AsSpan().CopyTo(destination[offset..]);
-                    state.omitted.TryFormat(destination[(offset + prefix.Length)..], out _, provider: CultureInfo.InvariantCulture);
-                    suffix.AsSpan().CopyTo(destination[^suffix.Length..]);
-                });
+                int read = await request.Body.ReadAtLeastAsync(rented.AsMemory(0, toRead), toRead, throwOnEndOfStream: false,
+                    cancellationToken).NoSync();
+                return DecodeBody(rented.AsMemory(0, read), maxBytes.HasValue ? cl : null);
             }
             finally
             {
@@ -107,5 +86,28 @@ public static class HttpRequestsExtension
         {
             request.Body.Position = originalPos;
         }
+    }
+
+    private static string DecodeBody(ReadOnlyMemory<byte> bytes, long? declaredLength)
+    {
+        if (bytes.IsEmpty)
+            return string.Empty;
+        if (declaredLength is not long total || total <= bytes.Length)
+            return Encoding.UTF8.GetString(bytes.Span);
+
+        long omitted = total - bytes.Length;
+        int chars = Encoding.UTF8.GetCharCount(bytes.Span);
+        Span<char> digits = stackalloc char[20];
+        omitted.TryFormat(digits, out int written, provider: CultureInfo.InvariantCulture);
+        const string prefix = " [truncated ";
+        const string suffix = " bytes]";
+        int length = checked(chars + prefix.Length + written + suffix.Length);
+        return string.Create(length, (bytes, omitted), static (destination, state) =>
+        {
+            int offset = Encoding.UTF8.GetChars(state.bytes.Span, destination);
+            prefix.AsSpan().CopyTo(destination[offset..]);
+            state.omitted.TryFormat(destination[(offset + prefix.Length)..], out _, provider: CultureInfo.InvariantCulture);
+            suffix.AsSpan().CopyTo(destination[^suffix.Length..]);
+        });
     }
 }
