@@ -46,11 +46,12 @@ public static class HttpRequestsExtension
         if (cl is null or 0)
             return "";
 
-        if (!request.Body.CanSeek)
+        Stream body = request.Body;
+        if (!body.CanSeek)
             return null;
 
-        long originalPos = request.Body.Position;
-        request.Body.Position = 0;
+        long originalPos = body.Position;
+        body.Position = 0;
 
         try
         {
@@ -64,7 +65,7 @@ public static class HttpRequestsExtension
 
             var toRead = (int)toReadLong;
 
-            if (request.Body.GetType() == typeof(MemoryStream) && ((MemoryStream)request.Body).TryGetBuffer(out ArraySegment<byte> segment))
+            if (body.GetType() == typeof(MemoryStream) && ((MemoryStream)body).TryGetBuffer(out ArraySegment<byte> segment))
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 return DecodeBody(segment.AsMemory(0, Math.Min(toRead, segment.Count)), maxBytes.HasValue ? cl : null);
@@ -73,7 +74,7 @@ public static class HttpRequestsExtension
             byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
             try
             {
-                int read = await request.Body.ReadAtLeastAsync(rented.AsMemory(0, toRead), toRead, throwOnEndOfStream: false,
+                int read = await body.ReadAtLeastAsync(rented.AsMemory(0, toRead), toRead, throwOnEndOfStream: false,
                     cancellationToken).NoSync();
                 return DecodeBody(rented.AsMemory(0, read), maxBytes.HasValue ? cl : null);
             }
@@ -84,7 +85,7 @@ public static class HttpRequestsExtension
         }
         finally
         {
-            request.Body.Position = originalPos;
+            body.Position = originalPos;
         }
     }
 
