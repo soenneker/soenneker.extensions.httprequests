@@ -50,33 +50,40 @@ public static class HttpRequestsExtension
         if (!body.CanSeek)
             return null;
 
+        long length = cl.Value;
+        long limit = maxBytes.HasValue ? Math.Min(length, Math.Max(0, maxBytes.Value)) : length;
+        if (limit == 0)
+            return $" [truncated {length} bytes]";
+
+        if (limit > int.MaxValue)
+            return null;
+
+        int toRead = (int)limit;
+        long? declaredLength = maxBytes.HasValue ? length : null;
+        if (body.GetType() == typeof(MemoryStream))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var memory = (MemoryStream)body;
+            if (memory.TryGetBuffer(out ArraySegment<byte> segment))
+                return DecodeBody(segment.AsMemory(0, Math.Min(toRead, segment.Count)), declaredLength);
+
+            toRead = Math.Min(toRead, (int)memory.Length);
+            if (toRead == 0)
+                return string.Empty;
+        }
+
         long originalPos = body.Position;
         body.Position = 0;
-
         try
         {
-            long toReadLong = maxBytes.HasValue ? Math.Min(cl.Value, Math.Max(0, maxBytes.Value)) : cl.Value;
-
-            if (toReadLong == 0)
-                return $" [truncated {cl.Value} bytes]";
-
-            if (toReadLong > int.MaxValue)
-                return null; // too large to buffer
-
-            var toRead = (int)toReadLong;
-
-            if (body.GetType() == typeof(MemoryStream) && ((MemoryStream)body).TryGetBuffer(out ArraySegment<byte> segment))
-            {
-                cancellationToken.ThrowIfCancellationRequested();
-                return DecodeBody(segment.AsMemory(0, Math.Min(toRead, segment.Count)), maxBytes.HasValue ? cl : null);
-            }
-
             byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
             try
             {
-                int read = await body.ReadAtLeastAsync(rented.AsMemory(0, toRead), toRead, throwOnEndOfStream: false,
-                    cancellationToken).NoSync();
-                return DecodeBody(rented.AsMemory(0, read), maxBytes.HasValue ? cl : null);
+                int read = body.GetType() == typeof(MemoryStream)
+                    ? body.Read(rented, 0, toRead)
+                    : await body.ReadAtLeastAsync(rented.AsMemory(0, toRead), toRead, throwOnEndOfStream: false,
+                        cancellationToken).NoSync();
+                return DecodeBody(rented.AsMemory(0, read), declaredLength);
             }
             finally
             {
@@ -98,8 +105,7 @@ public static class HttpRequestsExtension
 
         long omitted = total - bytes.Length;
         int chars = Encoding.UTF8.GetCharCount(bytes.Span);
-        Span<char> digits = stackalloc char[20];
-        omitted.TryFormat(digits, out int written, provider: CultureInfo.InvariantCulture);
+        int written = CountDigits(omitted);
         const string prefix = " [truncated ";
         const string suffix = " bytes]";
         int length = checked(chars + prefix.Length + written + suffix.Length);
@@ -110,5 +116,17 @@ public static class HttpRequestsExtension
             state.omitted.TryFormat(destination[(offset + prefix.Length)..], out _, provider: CultureInfo.InvariantCulture);
             suffix.AsSpan().CopyTo(destination[^suffix.Length..]);
         });
+    }
+
+    private static int CountDigits(long value)
+    {
+        int count = 1;
+        while (value >= 10)
+        {
+            value /= 10;
+            count++;
+        }
+
+        return count;
     }
 }

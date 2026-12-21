@@ -31,4 +31,18 @@ public sealed class HttpRequestsExtensionTests : UnitTest
         await Assert.That(await request.ReadBody(2, cancellationToken)).IsEqualTo("a� [truncated 4 bytes]");
         await Assert.That(request.Body.Position).IsEqualTo(1L);
     }
+
+    [Test]
+    public async System.Threading.Tasks.Task Hidden_memory_body_uses_available_bytes_and_restores_position()
+    {
+        var request = new DefaultHttpContext().Request;
+        using var body = new MemoryStream(Encoding.UTF8.GetBytes("abc")) { Position = 2 };
+        request.Body = body;
+        foreach (int omitted in new[] { 1, 9, 10, 99, 100, 999, 1000, 1000000 })
+        {
+            request.ContentLength = 3 + omitted;
+            await Assert.That(await request.ReadBody(int.MaxValue)).IsEqualTo($"abc [truncated {omitted} bytes]");
+            await Assert.That(body.Position).IsEqualTo(2L);
+        }
+    }
 }
