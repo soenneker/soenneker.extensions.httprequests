@@ -76,6 +76,16 @@ public static class HttpRequestsExtension
         body.Position = 0;
         try
         {
+            // A complete small body can be decoded on the stack. Truncated results
+            // use the memory-backed formatter to write the suffix in the same string.
+            if (body.GetType() == typeof(MemoryStream) && (uint)toRead <= 512 &&
+                (!declaredLength.HasValue || declaredLength.Value <= toRead))
+            {
+                Span<byte> bytes = stackalloc byte[toRead];
+                int count = body.Read(bytes);
+                return Encoding.UTF8.GetString(bytes[..count]);
+            }
+
             byte[] rented = ArrayPool<byte>.Shared.Rent(toRead);
             try
             {
